@@ -9,9 +9,6 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from datetime import datetime, timezone, timedelta
 
-# SET TO True TO SEND ONE SAMPLE TEST EMAIL, THEN CHANGE BACK TO False
-TEST_MODE = True
-
 # 1. YOUR CUSTOM INVESTOR LIST (Case-insensitive partial matching)
 INVESTORS = [
     "Radhakishan S Damani", "Radhakishan Damani",
@@ -71,38 +68,42 @@ def clean_number(val):
         return 0
 
 def fetch_bse_deals():
-    """Primary Source 1: BSE Official Bulk Deals HTML report."""
-    url = "https://bseindia.com"
-    try:
-        resp = requests.get(url, headers=HEADERS, timeout=15)
-        resp.raise_for_status()
-        tables = pd.read_html(StringIO(resp.text))
-        for t in tables:
-            cols = [str(c).strip() for c in t.columns]
-            if any("Client Name" in c for c in cols) and any("Quantity" in c for c in cols):
-                df = t.copy()
-                df.columns = cols
-                df = df.dropna(subset=["Client Name"])
-                df = df.rename(columns={
-                    "Security Name": "Stock",
-                    "Client Name": "Client",
-                    "Deal Type *": "Action",
-                    "Deal Type": "Action",
-                    "Quantity": "Qty",
-                    "Price **": "Price",
-                    "Trade Price / Wght. Avg. Price": "Price"
-                })
-                df["Action"] = df["Action"].astype(str).str.strip().replace({"P": "BUY", "B": "BUY", "S": "SELL"})
-                df["Exchange"] = "BSE"
-                return df[["Stock", "Client", "Action", "Qty", "Price", "Exchange"]]
-    except Exception as e:
-        print(f"BSE note: {e}")
+    """Fetches daily BSE Bulk Deals from BSE's official bulk deals HTML table."""
+    urls = [
+        "https://bseindia.com",
+        "https://bseindia.com"
+    ]
+    for url in urls:
+        try:
+            resp = requests.get(url, headers=HEADERS, timeout=15)
+            resp.raise_for_status()
+            tables = pd.read_html(StringIO(resp.text))
+            for t in tables:
+                cols = [str(c).strip() for c in t.columns]
+                if any("Client Name" in c for c in cols) and any("Quantity" in c for c in cols):
+                    df = t.copy()
+                    df.columns = cols
+                    df = df.dropna(subset=["Client Name"])
+                    df = df.rename(columns={
+                        "Security Name": "Stock",
+                        "Client Name": "Client",
+                        "Deal Type *": "Action",
+                        "Deal Type": "Action",
+                        "Quantity": "Qty",
+                        "Price **": "Price",
+                        "Trade Price / Wght. Avg. Price": "Price"
+                    })
+                    df["Action"] = df["Action"].astype(str).str.strip().replace({"P": "BUY", "B": "BUY", "S": "SELL"})
+                    df["Exchange"] = "BSE"
+                    return df[["Stock", "Client", "Action", "Qty", "Price", "Exchange"]]
+        except Exception as e:
+            print(f"BSE ({url}) note: {e}")
     return pd.DataFrame()
 
 def fetch_nse_csv():
-    """Primary Source 2: NSE Static Archive CSV."""
-    url = "https://nseindia.com"
+    """Fetches daily NSE Bulk Deals directly from NSE's static archive CSV."""
     try:
+        url = "https://nseindia.com"
         resp = requests.get(url, headers=HEADERS, timeout=15)
         resp.raise_for_status()
         df = pd.read_csv(StringIO(resp.text))
@@ -123,9 +124,9 @@ def fetch_nse_csv():
     return pd.DataFrame()
 
 def fetch_tickertape():
-    """Automatic Fallback: Tickertape Market Movers table."""
-    url = "https://tickertape.in"
+    """Fetches Tickertape Market Movers table."""
     try:
+        url = "https://tickertape.in"
         resp = requests.get(url, headers=HEADERS, timeout=15)
         resp.raise_for_status()
         tables = pd.read_html(StringIO(resp.text))
@@ -170,17 +171,16 @@ def fetch_all_deals():
         return pd.DataFrame(), "None"
     return pd.concat(frames, ignore_index=True), " + ".join(sources)
 
-def send_email(matches, source, is_test=False):
+def send_email(matches, source):
     if not GMAIL_USER or not GMAIL_APP_PASSWORD:
-        print("ERROR: GMAIL_USER or GMAIL_APP_PASSWORD secret is missing!")
+        print("Gmail credentials not set. Matches found:\n", matches)
         return
 
     ist = timezone(timedelta(hours=5, minutes=30))
     now_ist = datetime.now(ist).strftime("%d %b %Y, %I:%M %p IST")
 
-    prefix = "[TRIAL TEST] " if is_test else ""
     msg = MIMEMultipart("alternative")
-    msg["Subject"] = f"{prefix}🚨 Superstar Bulk BUY Alert ({len(matches)} New Trade{'s' if len(matches) > 1 else ''})"
+    msg["Subject"] = f"🚨 Superstar Bulk BUY Alert ({len(matches)} New Trade{'s' if len(matches) > 1 else ''})"
     msg["From"] = GMAIL_USER
     msg["To"] = GMAIL_USER
 
@@ -199,7 +199,7 @@ def send_email(matches, source, is_test=False):
     html = f"""
     <html>
       <body style="font-family: Arial, sans-serif;">
-        <h3>{prefix}New Superstar Investor Bulk BUY Alert</h3>
+        <h3>New Superstar Investor Bulk BUY Alert</h3>
         <p>Checked via <b>{source}</b> at {now_ist}</p>
         <table style="border-collapse: collapse; width: 100%;">
           <tr style="background-color: #f2f2f2;">
@@ -224,20 +224,6 @@ def send_email(matches, source, is_test=False):
 
 def main():
     df, source = fetch_all_deals()
-
-    if TEST_MODE:
-        sample = [{
-            "stock": "SAMPLE-TEST (TRENT)",
-            "exchange": "BSE/NSE",
-            "action": "BUY",
-            "client": "RADHAKISHAN S DAMANI (TRIAL ALERT)",
-            "qty": 150000,
-            "price": "5,420.00"
-        }]
-        send_email(sample, source if source != "None" else "Trial Test", is_test=True)
-        print(f"TEST_MODE complete! Also verified live feed: {source}")
-        return
-
     if df.empty:
         print("No deal tables fetched.")
         return
@@ -256,15 +242,19 @@ def main():
         qty = clean_number(row.get("Qty", 0))
         price = str(row.get("Price", "N/A")).strip()
 
+        # Filter 1: Must be a BUY
         if action not in ["BUY", "B", "P", "PURCHASE"] and "BUY" not in action:
             continue
 
+        # Filter 2: Quantity strictly above 99,999
         if qty <= MIN_QUANTITY:
             continue
 
+        # Filter 3: Investor name match
         if not re.search(pattern, client, flags=re.IGNORECASE):
             continue
 
+        # Unique fingerprint so you never get duplicate emails
         deal_id = f"{ist_today}|{exchange}|{stock}|{client}|{int(qty)}|{price}"
         if deal_id in seen:
             continue
