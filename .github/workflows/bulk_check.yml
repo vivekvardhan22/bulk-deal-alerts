@@ -1,0 +1,57 @@
+name: Bulk Deal Investor Tracker
+
+on:
+  schedule:
+    # Runs hourly from 3:30 PM to 9:30 PM IST, Monday-Friday
+    - cron: '0 10-16 * * 1-5'
+  workflow_dispatch: # Allows you to test it manually anytime
+
+permissions:
+  contents: write # Needed so the script can save seen_deals.json and avoid duplicate emails
+
+jobs:
+  check-deals:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check if current IST time is between 15:00 and 21:00
+        id: time_check
+        run: |
+          HOUR=$(TZ='Asia/Kolkata' date +%H)
+          echo "Current IST Hour: $HOUR"
+          if [ "$HOUR" -ge 15 ] && [ "$HOUR" -le 20 ]; then
+            echo "in_window=true" >> $GITHUB_OUTPUT
+          else
+            echo "in_window=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Checkout repository
+        if: steps.time_check.outputs.in_window == 'true' || github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        if: steps.time_check.outputs.in_window == 'true' || github.event_name == 'workflow_dispatch'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        if: steps.time_check.outputs.in_window == 'true' || github.event_name == 'workflow_dispatch'
+        run: pip install -r requirements.txt
+
+      - name: Run Bulk Deal Tracker
+        if: steps.time_check.outputs.in_window == 'true' || github.event_name == 'workflow_dispatch'
+        env:
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+        run: python tracker.py
+
+      - name: Save seen deals memory
+        if: steps.time_check.outputs.in_window == 'true' || github.event_name == 'workflow_dispatch'
+        run: |
+          if [ -f seen_deals.json ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@github.com"
+            git add seen_deals.json
+            git commit -m "Update seen deals" || exit 0
+            git push
+          fi
