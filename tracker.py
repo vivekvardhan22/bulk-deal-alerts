@@ -256,19 +256,15 @@ def main():
         qty = clean_number(row.get("Qty", 0))
         price = str(row.get("Price", "N/A")).strip()
 
-        # Filter 1: Must be a BUY
         if action not in ["BUY", "B", "P", "PURCHASE"] and "BUY" not in action:
             continue
 
-        # Filter 2: Quantity strictly above 99,999
         if qty <= MIN_QUANTITY:
             continue
 
-        # Filter 3: Investor name match
         if not re.search(pattern, client, flags=re.IGNORECASE):
             continue
 
-        # Unique fingerprint so you never get duplicate emails
         deal_id = f"{ist_today}|{exchange}|{stock}|{client}|{int(qty)}|{price}"
         if deal_id in seen:
             continue
