@@ -35,7 +35,7 @@ GMAIL_APP_PASSWORD = os.getenv("GMAIL_APP_PASSWORD")
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
 }
 
@@ -58,31 +58,123 @@ def clean_number(val):
     except ValueError:
         return 0
 
-def fetch_deals():
-    # Attempt 1: Tickertape Market Movers (Next.js data / HTML tables)
+def fetch_bse_deals():
+    """Fetches daily BSE Bulk Deals directly from BSE's HTML report page."""
     try:
-        resp = requests.get("https://tickertape.in", headers=HEADERS, timeout=15)
-        if resp.status_code == 200:
-            tables = pd.read_html(StringIO(resp.text))
-            for t in tables:
-                cols = [str(c).lower() for c in t.columns]
-                if any("client" in c or "party" in c or "investor" in c for c in cols):
-                    return t, "Tickertape"
-    except Exception as e:
-        print(f"Tickertape HTML check skipped: {e}")
-
-    # Attempt 2: ScanX (Aggregates exact same NSE & BSE bulk/block deals without login walls)
-    try:
-        resp = requests.get("https://scanx.trade", headers=HEADERS, timeout=15)
+        url = "https://bseindia.com"
+        resp = requests.get(url, headers=HEADERS, timeout=15)
         resp.raise_for_status()
         tables = pd.read_html(StringIO(resp.text))
-        if tables:
-            df = pd.concat(tables, ignore_index=True)
-            return df, "ScanX (NSE/BSE Mirror)"
+        for t in tables:
+            cols = [str(c).strip() for c in t.columns]
+            if any("Client Name" in c for c in cols) and any("Deal Type" in c for c in cols):
+                df = t.copy()
+                df.columns = cols
+                # Normalize columns: Deal Date, Security Code, Security Name, Client Name, Deal Type, Quantity, Trade Price / Wght. Avg. Price
+                df = df.rename(columns={
+                    "Security Name": "Stock",
+                    "Client Name": "Client",
+                    "Deal Type": "Action",
+                    "Quantity": "Qty",
+                    "Trade Price / Wght. Avg. Price": "Price"
+                })
+                df["Action"] = df["Action"].replace({"P": "BUY", "S": "SELL"})
+                df["Exchange"] = "BSE"
+                return df[["Stock", "Client", "Action", "Qty", "Price", "Exchange"]]
     except Exception as e:
-        print(f"ScanX fetch failed: {e}")
+        print(f"BSE fetch note: {e}")
+    return pd.DataFrame()
 
-    return pd.DataFrame(), "None"
+def fetch_nse_deals():
+    """Fetches daily NSE Bulk Deals via NSE API with session cookie."""
+    try:
+        session = requests.Session()
+        session.headers.update(HEADERS)
+        # Initialize cookies on main page
+        session.get("https://nseindia.com", timeout=15)
+        api_url = "https://nseindia.com"
+        resp = session.get(api_url, timeout=15)
+        if resp.status_code == 200:
+            data = resp.json()
+            bulk_list = data.get("BULK_DEALS_DATA", [])
+            if bulk_list:
+                df = pd.DataFrame(bulk_list)
+                df = df.rename(columns={
+                    "symbol": "Stock",
+                    "clientName": "Client",
+                    "buySell": "Action",
+                    "qty": "Qty",
+                    "watp": "Price"
+                })
+                df["Exchange"] = "NSE"
+                return df[["Stock", "Client", "Action", "Qty", "Price", "Exchange"]]
+    except Exception as e:
+        print(f"NSE fetch note: {e}")
+    return pd.DataFrame()
+
+def fetch_tickertape_deals():
+    """Fetches Tickertape Market Movers Next.js embedded JSON data."""
+    try:
+        url = "https://tickertape.in"
+        resp = requests.get(url, headers=HEADERS, timeout=15)
+        if resp.status_code == 200:
+            match = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', resp.text)
+            if match:
+                next_data = json.loads(match.group(1))
+                # Recursively search JSON for bulk deal records
+                deals = []
+                def find_deals(obj):
+                    if isinstance(obj, dict):
+                        if "clientName" in obj and ("quantity" in obj or "qty" in obj):
+                            deals.append(obj)
+                        for v in obj.values():
+                            find_deals(v)
+                    elif isinstance(obj, list):
+                        for item in obj:
+                            find_deals(item)
+                find_deals(next_data)
+                if deals:
+                    df = pd.DataFrame(deals)
+                    df = df.rename(columns={
+                        "ticker": "Stock",
+                        "name": "Stock",
+                        "clientName": "Client",
+                        "type": "Action",
+                        "action": "Action",
+                        "quantity": "Qty",
+                        "qty": "Qty",
+                        "price": "Price"
+                    })
+                    df["Exchange"] = "Tickertape"
+                    return df
+    except Exception as e:
+        print(f"Tickertape fetch note: {e}")
+    return pd.DataFrame()
+
+def fetch_all_deals():
+    frames = []
+    sources = []
+
+    bse_df = fetch_bse_deals()
+    if not bse_df.empty:
+        frames.append(bse_df)
+        sources.append(f"BSE ({len(bse_df)})")
+
+    nse_df = fetch_nse_deals()
+    if not nse_df.empty:
+        frames.append(nse_df)
+        sources.append(f"NSE ({len(nse_df)})")
+
+    # If NSE was blocked on cloud IP, try Tickertape JSON as backup
+    if nse_df.empty:
+        tt_df = fetch_tickertape_deals()
+        if not tt_df.empty:
+            frames.append(tt_df)
+            sources.append(f"Tickertape ({len(tt_df)})")
+
+    if not frames:
+        return pd.DataFrame(), "None"
+    return pd.concat(frames, ignore_index=True), " + ".join(sources)
 
 def send_email(matches, source):
     if not GMAIL_USER or not GMAIL_APP_PASSWORD:
@@ -101,7 +193,7 @@ def send_email(matches, source):
     for m in matches:
         rows_html += f"""
         <tr>
-            <td style="padding:8px; border:1px solid #ddd;"><b>{m['stock']}</b></td>
+            <td style="padding:8px; border:1px solid #ddd;"><b>{m['stock']}</b> ({m['exchange']})</td>
             <td style="padding:8px; border:1px solid #ddd; color:green;"><b>{m['action']}</b></td>
             <td style="padding:8px; border:1px solid #ddd;">{m['client']}</td>
             <td style="padding:8px; border:1px solid #ddd;">{m['qty']:,.0f}</td>
@@ -136,22 +228,9 @@ def send_email(matches, source):
     print(f"Email sent successfully for {len(matches)} match(es)!")
 
 def main():
-    df, source = fetch_deals()
+    df, source = fetch_all_deals()
     if df.empty:
-        print("No deal tables fetched.")
-        return
-
-    df.columns = [str(c).strip() for c in df.columns]
-
-    # Identify column names dynamically
-    col_stock = next((c for c in df.columns if any(k in c.lower() for k in ["stock", "symbol", "company", "security"])), None)
-    col_client = next((c for c in df.columns if any(k in c.lower() for k in ["client", "party", "investor", "name"])), None)
-    col_action = next((c for c in df.columns if any(k in c.lower() for k in ["action", "buy", "type", "deal", "side"])), None)
-    col_qty = next((c for c in df.columns if any(k in c.lower() for k in ["qty", "quantity", "shares"])), None)
-    col_price = next((c for c in df.columns if any(k in c.lower() for k in ["price", "avg", "rate"])), None)
-
-    if not all([col_stock, col_client, col_action, col_qty]):
-        print(f"Missing expected columns. Found: {df.columns.tolist()}")
+        print("No deal tables fetched (markets may be closed or feeds empty right now).")
         return
 
     seen = load_seen()
@@ -161,14 +240,15 @@ def main():
     pattern = "|".join(re.escape(inv) for inv in INVESTORS)
 
     for _, row in df.iterrows():
-        client = str(row[col_client]).strip()
-        action = str(row[col_action]).strip().upper()
-        stock = str(row[col_stock]).strip()
-        qty = clean_number(row[col_qty])
-        price = str(row[col_price]).strip() if col_price else "N/A"
+        client = str(row.get("Client", "")).strip()
+        action = str(row.get("Action", "")).strip().upper()
+        stock = str(row.get("Stock", "")).strip()
+        exchange = str(row.get("Exchange", "")).strip()
+        qty = clean_number(row.get("Qty", 0))
+        price = str(row.get("Price", "N/A")).strip()
 
         # Filter 1: Must be a BUY
-        if "BUY" not in action and "PURCHASE" not in action:
+        if action not in ["BUY", "B", "P", "PURCHASE"] and "BUY" not in action:
             continue
 
         # Filter 2: Quantity strictly above 99,999
@@ -179,14 +259,15 @@ def main():
         if not re.search(pattern, client, flags=re.IGNORECASE):
             continue
 
-        # Create a unique fingerprint so you never get duplicate emails for the same deal
-        deal_id = f"{ist_today}|{stock}|{client}|{int(qty)}|{price}"
+        # Unique fingerprint so you never get duplicate emails
+        deal_id = f"{ist_today}|{exchange}|{stock}|{client}|{int(qty)}|{price}"
         if deal_id in seen:
             continue
 
         seen.add(deal_id)
         new_matches.append({
             "stock": stock,
+            "exchange": exchange,
             "action": "BUY",
             "client": client,
             "qty": qty,
@@ -197,7 +278,7 @@ def main():
         send_email(new_matches, source)
         save_seen(seen)
     else:
-        print(f"Checked {len(df)} deals via {source}. No new matching BUY deals > 99,999.")
+        print(f"SUCCESS: Checked {len(df)} deals via [{source}]. No new matching BUY deals > 99,999.")
 
 if __name__ == "__main__":
     main()
