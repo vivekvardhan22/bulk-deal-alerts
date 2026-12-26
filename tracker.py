@@ -24,7 +24,7 @@ INVESTORS = [
     "Param Capital",
     "Vijay Kishanlal Kedia", "Vijay Kedia", "Ankit Vijay Kedia", "Ankit Kedia",
     "Manju Kedia", "Pratik Kedia", "Kedia Securities",
-    "Dolly Khanna", "Rajiv Khanna"
+    "Dolly Khanna", "Rajiv Khanna", "Sanjay Popatlal Jain"
 ]
 
 MIN_QUANTITY = 99999  # Strictly above 99,999 (i.e. >= 100,000)
