@@ -37,7 +37,7 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
-    "Referer": "https://google.com"
+    "Referer": "https://www.google.com/"
 }
 
 def load_seen():
@@ -54,6 +54,7 @@ def clean_number(val):
     if pd.isna(val):
         return 0
     s = str(val).strip().upper()
+    # Handle Tickertape shorthand like "6.25L" or "1.5Cr" if present
     multiplier = 1
     if s.endswith("L"):
         multiplier = 100000
@@ -71,7 +72,7 @@ def fetch_bse_deals():
     """Fetches daily BSE Bulk Deals from BSE's official bulk deals HTML table."""
     urls = [
         "https://bseindia.com",
-        "https://bseindia.com"
+        "https://beta.bseindia.com/markets/equity/EQReports/bulk_deals.aspx"
     ]
     for url in urls:
         try:
@@ -126,7 +127,7 @@ def fetch_nse_csv():
 def fetch_tickertape():
     """Fetches Tickertape Market Movers table."""
     try:
-        url = "https://tickertape.in"
+        url = "https://www.tickertape.in/market-movers"
         resp = requests.get(url, headers=HEADERS, timeout=15)
         resp.raise_for_status()
         tables = pd.read_html(StringIO(resp.text))
