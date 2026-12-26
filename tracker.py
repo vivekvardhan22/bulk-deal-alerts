@@ -37,7 +37,7 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
-    "Referer": "https://www.google.com/"
+    "Referer": "https://google.com"
 }
 
 def load_seen():
@@ -51,7 +51,6 @@ def save_seen(seen_set):
         json.dump(list(seen_set), f, indent=2)
 
 def clean_number(val):
-    """Extracts the first valid number + Cr/L/K unit (fixes Tickertape's 'Quantity 6.25L 6.25L' & '1.15Cr')."""
     if pd.isna(val):
         return 0
     s = str(val).strip().upper()
@@ -69,7 +68,6 @@ def clean_number(val):
     return num
 
 def clean_tickertape_cell(val, label=""):
-    """Strips Tickertape's mobile label and duplicated text."""
     s = str(val).strip()
     if label and s.lower().startswith(label.lower()):
         s = s[len(label):].strip()
@@ -81,64 +79,36 @@ def clean_tickertape_cell(val, label=""):
     return s.strip()
 
 def fetch_bse_deals():
-    """Fetches daily BSE Bulk Deals from BSE's official bulk deals HTML table."""
-    urls = [
-        "https://beta.bseindia.com/markets/equity/EQReports/bulk_deals.aspx"
-    ]
-    for url in urls:
-        try:
-            resp = requests.get(url, headers=HEADERS, timeout=15)
-            resp.raise_for_status()
-            tables = pd.read_html(StringIO(resp.text))
-            for t in tables:
-                cols = [str(c).strip() for c in t.columns]
-                if any("Client Name" in c for c in cols) and any("Quantity" in c for c in cols):
-                    df = t.copy()
-                    df.columns = cols
-                    df = df.dropna(subset=["Client Name"])
-                    df = df.rename(columns={
-                        "Security Name": "Stock",
-                        "Client Name": "Client",
-                        "Deal Type *": "Action",
-                        "Deal Type": "Action",
-                        "Quantity": "Qty",
-                        "Price **": "Price",
-                        "Trade Price / Wght. Avg. Price": "Price"
-                    })
-                    df["Action"] = df["Action"].astype(str).str.strip().replace({"P": "BUY", "B": "BUY", "S": "SELL"})
-                    df["Exchange"] = "BSE"
-                    return df[["Stock", "Client", "Action", "Qty", "Price", "Exchange"]]
-        except Exception as e:
-            print(f"BSE ({url}) note: {e}")
-    return pd.DataFrame()
-
-def fetch_nse_csv():
-    """Fetches daily NSE Bulk Deals directly from NSE's static archive CSV."""
+    url = "https://bseindia.com"
     try:
-        url = "https://nseindia.com"
         resp = requests.get(url, headers=HEADERS, timeout=15)
         resp.raise_for_status()
-        df = pd.read_csv(StringIO(resp.text))
-        df.columns = [str(c).strip() for c in df.columns]
-        if "Client Name" in df.columns:
-            df = df.rename(columns={
-                "Symbol": "Stock",
-                "Client Name": "Client",
-                "Buy/Sell": "Action",
-                "Buy / Sell": "Action",
-                "Quantity Traded": "Qty",
-                "Trade Price / Wght. Avg. Price": "Price"
-            })
-            df["Exchange"] = "NSE"
-            return df[["Stock", "Client", "Action", "Qty", "Price", "Exchange"]]
+        tables = pd.read_html(StringIO(resp.text))
+        for t in tables:
+            cols = [str(c).strip() for c in t.columns]
+            if any("Client Name" in c for c in cols) and any("Quantity" in c for c in cols):
+                df = t.copy()
+                df.columns = cols
+                df = df.dropna(subset=["Client Name"])
+                df = df.rename(columns={
+                    "Security Name": "Stock",
+                    "Client Name": "Client",
+                    "Deal Type *": "Action",
+                    "Deal Type": "Action",
+                    "Quantity": "Qty",
+                    "Price **": "Price",
+                    "Trade Price / Wght. Avg. Price": "Price"
+                })
+                df["Action"] = df["Action"].astype(str).str.strip().replace({"P": "BUY", "B": "BUY", "S": "SELL"})
+                df["Exchange"] = "BSE"
+                return df[["Stock", "Client", "Action", "Qty", "Price", "Exchange"]]
     except Exception as e:
-        print(f"NSE CSV note: {e}")
+        print(f"BSE note: {e}")
     return pd.DataFrame()
 
 def fetch_tickertape():
-    """Fetches Tickertape Market Movers table."""
+    url = "https://tickertape.in"
     try:
-        url = "https://www.tickertape.in/market-movers"
         resp = requests.get(url, headers=HEADERS, timeout=15)
         resp.raise_for_status()
         tables = pd.read_html(StringIO(resp.text))
@@ -147,6 +117,8 @@ def fetch_tickertape():
             if any("Party" in c for c in cols) and any("Quantity" in c for c in cols):
                 df = t.copy()
                 df.columns = [re.sub(r"[↓↑]", "", c).strip() for c in cols]
+                print("Tickertape columns:", df.columns.tolist())
+                print("Tickertape sample row 0:", df.iloc[0].to_dict())
                 df = df.rename(columns={
                     "Party": "Client",
                     "Txn. type": "Action",
@@ -171,16 +143,10 @@ def fetch_all_deals():
         frames.append(bse_df)
         sources.append(f"BSE ({len(bse_df)} rows)")
 
-    nse_df = fetch_nse_csv()
-    if not nse_df.empty:
-        frames.append(nse_df)
-        sources.append(f"NSE ({len(nse_df)} rows)")
-
-    if nse_df.empty:
-        tt_df = fetch_tickertape()
-        if not tt_df.empty:
-            frames.append(tt_df)
-            sources.append(f"Tickertape ({len(tt_df)} rows)")
+    tt_df = fetch_tickertape()
+    if not tt_df.empty:
+        frames.append(tt_df)
+        sources.append(f"Tickertape ({len(tt_df)} rows)")
 
     if not frames:
         return pd.DataFrame(), "None"
@@ -256,6 +222,9 @@ def main():
         exchange = str(row.get("Exchange", "")).strip()
         qty = clean_number(row.get("Qty", 0))
         price = str(row.get("Price", "N/A")).strip()
+
+        if re.search(pattern, client, flags=re.IGNORECASE):
+            print(f"DEBUG NAME MATCH -> Stock: {stock} | Client: {client} | Action: {action} | RawQty: {row.get('Qty')} | ParsedQty: {qty}")
 
         # Filter 1: Must be a BUY
         if action not in ["BUY", "B", "P", "PURCHASE"] and "BUY" not in action:
