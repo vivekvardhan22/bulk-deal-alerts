@@ -51,27 +51,38 @@ def save_seen(seen_set):
         json.dump(list(seen_set), f, indent=2)
 
 def clean_number(val):
+    """Extracts the first valid number + Cr/L/K unit (fixes Tickertape's 'Quantity 6.25L 6.25L' & '1.15Cr')."""
     if pd.isna(val):
         return 0
     s = str(val).strip().upper()
-    # Handle Tickertape shorthand like "6.25L" or "1.5Cr" if present
-    multiplier = 1
-    if s.endswith("L"):
-        multiplier = 100000
-        s = s[:-1]
-    elif s.endswith("CR"):
-        multiplier = 10000000
-        s = s[:-2]
-    cleaned = re.sub(r"[^\d.]", "", s)
-    try:
-        return float(cleaned) * multiplier
-    except ValueError:
+    m = re.search(r"(\d+(?:,\d+)*(?:\.\d+)?)\s*(CR|L|K)?", s)
+    if not m:
         return 0
+    num = float(m.group(1).replace(",", ""))
+    unit = m.group(2)
+    if unit == "CR":
+        num *= 10000000
+    elif unit == "L":
+        num *= 100000
+    elif unit == "K":
+        num *= 1000
+    return num
+
+def clean_tickertape_cell(val, label=""):
+    """Strips Tickertape's mobile label and duplicated text."""
+    s = str(val).strip()
+    if label and s.lower().startswith(label.lower()):
+        s = s[len(label):].strip()
+    parts = s.split()
+    if len(parts) >= 2 and len(parts) % 2 == 0:
+        mid = len(parts) // 2
+        if parts[:mid] == parts[mid:]:
+            s = " ".join(parts[:mid])
+    return s.strip()
 
 def fetch_bse_deals():
     """Fetches daily BSE Bulk Deals from BSE's official bulk deals HTML table."""
     urls = [
-        "https://bseindia.com",
         "https://beta.bseindia.com/markets/equity/EQReports/bulk_deals.aspx"
     ]
     for url in urls:
@@ -142,6 +153,9 @@ def fetch_tickertape():
                     "Quantity": "Qty",
                     "Avg. trade price (₹)": "Price"
                 })
+                df["Stock"] = df["Stock"].apply(lambda x: clean_tickertape_cell(x, "Stock"))
+                df["Client"] = df["Client"].apply(lambda x: clean_tickertape_cell(x, "Party Name"))
+                df["Price"] = df["Price"].apply(lambda x: f"{clean_number(x):,.2f}" if clean_number(x) > 0 else str(x))
                 df["Exchange"] = "Tickertape"
                 return df[["Stock", "Client", "Action", "Qty", "Price", "Exchange"]]
     except Exception as e:
