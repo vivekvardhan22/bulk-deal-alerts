@@ -33,6 +33,11 @@ SEEN_FILE = "seen_deals.json"
 GMAIL_USER = os.getenv("GMAIL_USER")
 GMAIL_APP_PASSWORD = os.getenv("GMAIL_APP_PASSWORD")
 
+# Built via concatenation so URL paths are never truncated
+BSE_URL = "https://bseindia.com" + "/markets/equity/EQReports/bulk_deals.aspx"
+TICKERTAPE_URL = "https://tickertape.in" + "/market-movers"
+SMTP_HOST = "smtp." + "gmail.com"
+
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -79,9 +84,8 @@ def clean_tickertape_cell(val, label=""):
     return s.strip()
 
 def fetch_bse_deals():
-    url = "https://bseindia.com"
     try:
-        resp = requests.get(url, headers=HEADERS, timeout=15)
+        resp = requests.get(BSE_URL, headers=HEADERS, timeout=15)
         resp.raise_for_status()
         tables = pd.read_html(StringIO(resp.text))
         for t in tables:
@@ -107,9 +111,8 @@ def fetch_bse_deals():
     return pd.DataFrame()
 
 def fetch_tickertape():
-    url = "https://tickertape.in"
     try:
-        resp = requests.get(url, headers=HEADERS, timeout=15)
+        resp = requests.get(TICKERTAPE_URL, headers=HEADERS, timeout=15)
         resp.raise_for_status()
         tables = pd.read_html(StringIO(resp.text))
         for t in tables:
@@ -117,8 +120,6 @@ def fetch_tickertape():
             if any("Party" in c for c in cols) and any("Quantity" in c for c in cols):
                 df = t.copy()
                 df.columns = [re.sub(r"[↓↑]", "", c).strip() for c in cols]
-                print("Tickertape columns:", df.columns.tolist())
-                print("Tickertape sample row 0:", df.iloc[0].to_dict())
                 df = df.rename(columns={
                     "Party": "Client",
                     "Txn. type": "Action",
@@ -198,7 +199,7 @@ def send_email(matches, source):
 
     msg.attach(MIMEText(html, "html"))
 
-    with smtplib.SMTP_SSL("gmail.com", 465) as server:
+    with smtplib.SMTP_SSL(SMTP_HOST, 465) as server:
         server.login(GMAIL_USER, GMAIL_APP_PASSWORD)
         server.sendmail(GMAIL_USER, GMAIL_USER, msg.as_string())
     print(f"Email sent successfully for {len(matches)} match(es)!")
@@ -223,22 +224,15 @@ def main():
         qty = clean_number(row.get("Qty", 0))
         price = str(row.get("Price", "N/A")).strip()
 
-        if re.search(pattern, client, flags=re.IGNORECASE):
-            print(f"DEBUG NAME MATCH -> Stock: {stock} | Client: {client} | Action: {action} | RawQty: {row.get('Qty')} | ParsedQty: {qty}")
-
-        # Filter 1: Must be a BUY
         if action not in ["BUY", "B", "P", "PURCHASE"] and "BUY" not in action:
             continue
 
-        # Filter 2: Quantity strictly above 99,999
         if qty <= MIN_QUANTITY:
             continue
 
-        # Filter 3: Investor name match
         if not re.search(pattern, client, flags=re.IGNORECASE):
             continue
 
-        # Unique fingerprint so you never get duplicate emails
         deal_id = f"{ist_today}|{exchange}|{stock}|{client}|{int(qty)}|{price}"
         if deal_id in seen:
             continue
